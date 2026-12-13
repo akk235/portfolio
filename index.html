@@ -46,12 +46,12 @@
 
   /* ---------- hero ---------- */
   .hero{padding:clamp(44px,8vh,96px) 0 clamp(28px,5vh,56px)}
-  .hero-text{margin-left:clamp(0px,11vw,240px);position:relative}
+  .hero-text{margin:0 auto;width:fit-content;max-width:100%;position:relative}
   .hero .hello{font-family:var(--hand);font-weight:600;font-size:clamp(30px,3.4vw,46px);color:#ff5a4d;
     display:inline-block;transform:rotate(-4deg) translateY(14px);margin-left:-.55em;margin-right:.1em}
-  h1{margin:0;font-weight:900;letter-spacing:-.03em;line-height:1.02;font-size:clamp(40px,6.2vw,104px);color:#fff}
+  h1{margin:0;font-weight:900;letter-spacing:-.03em;line-height:1.02;font-size:clamp(36px,5.6vw,94px);color:#fff}
   h1 .thin{display:block;font-weight:400;letter-spacing:-.02em}
-  @media(max-width:640px){ .hero-text{margin-left:6px} .hero .hello{margin-left:-.2em} }
+  @media(max-width:640px){ .hero .hello{margin-left:-.2em} }
 
   /* ---------- the grey oval (Figma Desktop - 1): pieces pile up under gravity ---------- */
   .stage{position:relative;background:var(--oval);border-radius:50%;
@@ -612,6 +612,12 @@
     b.invM = 1 / b.mass;
     b.invI = 12 / (b.mass * (b.w * b.w + b.h * b.h));
   }
+  /* while dragged, a piece is effectively much heavier than the pile:
+     collisions push the other pieces aside instead of pushing the
+     dragged piece back where it started */
+  function applyDragMass(b){
+    b.mass *= 12; b.invM /= 12; b.invI /= 12;
+  }
   function wake(b){
     if (b.sleeping){ b.sleeping = false; b.sleepT = 0; }
     ensureLoop();
@@ -672,7 +678,8 @@
         var vt = vp.x * tx + vp.y * ty;
         var denomT = b.invM + b.invI * Math.pow(rX * ty - rY * tx, 2);
         var jt = -vt / denomT;
-        var maxF = 0.75 * Math.abs(j);
+        /* a dragged piece slides along the wall instead of gluing to it */
+        var maxF = (b.drag ? 0.18 : 0.75) * Math.abs(j);
         jt = Math.max(-maxF, Math.min(maxF, jt));
         applyImpulse(b, tx * jt, ty * jt, rX, rY);
       }
@@ -710,6 +717,12 @@
         nx = ax * sign; ny = ay * sign;
       }
     }
+    /* a dragged piece must be able to push the pile aside: anything it
+       touches wakes up, however slowly it is moving. (Sleeping bodies
+       act as infinite mass, so a slow push into one otherwise deadlocks:
+       the contact impulse cancels the dragged piece's velocity before
+       it ever reaches the wake-up speed below, and it feels stuck.) */
+    if ((a.drag || b.drag) && (a.sleeping || b.sleeping)){ wake(a); wake(b); }
     /* a fast body wakes a sleeping one; a slow one rests on it */
     var speedA = Math.hypot(a.vx, a.vy), speedB = Math.hypot(b.vx, b.vy);
     if (a.sleeping && speedB > stageH * 0.05) wake(a);
@@ -749,7 +762,7 @@
         invIa * Math.pow(rax * ty - ray * tx, 2) +
         invIb * Math.pow(rbx * ty - rby * tx, 2);
       var jt = -vt / denomT;
-      var maxF = 0.85 * j;
+      var maxF = (a.drag || b.drag ? 0.3 : 0.85) * j;
       jt = Math.max(-maxF, Math.min(maxF, jt));
       applyImpulse(a, -tx * jt, -ty * jt, rax, ray);
       applyImpulse(b,  tx * jt,  ty * jt, rbx, rby);
@@ -769,17 +782,18 @@
         var grx = b.drag.gx * cos - b.drag.gy * sin;
         var gry = b.drag.gx * sin + b.drag.gy * cos;
         var vp = pointVel(b, grx, gry);
-        var omega = 15, zeta = 0.85;
+        var omega = 21, zeta = 0.92;
         var ax = omega * omega * (b.drag.tx - (b.x + grx)) - 2 * zeta * omega * vp.x;
         var ay = omega * omega * (b.drag.ty - (b.y + gry)) - 2 * zeta * omega * vp.y;
-        var aMag = Math.hypot(ax, ay), aMax = gravity * 5;
+        var aMag = Math.hypot(ax, ay), aMax = gravity * 9;
         if (aMag > aMax){ ax *= aMax / aMag; ay *= aMax / aMag; }
         b.vx += ax * dt; b.vy += ay * dt;
         b.va += b.invI * b.mass * (grx * ay - gry * ax) * dt;
       }
-      /* air drag; stronger damping while in contact so the pile settles */
-      var linDamp = Math.exp(-(b.contact ? 3.2 : 0.12) * dt);
-      var angDamp = Math.exp(-(b.contact ? 5.5 : 0.35) * dt);
+      /* air drag; stronger damping while in contact so the pile settles,
+         but never on the piece being dragged — that pins it in the pile */
+      var linDamp = Math.exp(-(b.drag ? 0.5 : b.contact ? 3.2 : 0.12) * dt);
+      var angDamp = Math.exp(-(b.drag ? 1.0 : b.contact ? 5.5 : 0.35) * dt);
       b.vx *= linDamp; b.vy *= linDamp; b.va *= angDamp;
       /* caps keep fast throws from tunnelling through the wall */
       var sp = Math.hypot(b.vx, b.vy), spMax = stageH * 2.6;
@@ -797,10 +811,13 @@
           collidePair(bodies[i], bodies[k]);
       for (i = 0; i < bodies.length; i++) collideEllipse(bodies[i]);
     }
-    /* sleep once a piece is resting quietly, so the pile is truly still */
+    /* sleep once a piece is resting quietly, so the pile is truly still —
+       but nothing sleeps mid-drag, or the pile turns back into concrete
+       around the piece being pulled out of it */
+    var anyDrag = bodies.some(function(o){ return o.drag; });
     for (i = 0; i < bodies.length; i++){
       b = bodies[i];
-      if (b.sleeping || b.drag) continue;
+      if (b.sleeping || b.drag || anyDrag) continue;
       if (b.supported && Math.hypot(b.vx, b.vy) < stageH * 0.022 && Math.abs(b.va) < 0.16){
         b.sleepT += dt;
         if (b.sleepT > 0.3){ b.sleeping = true; b.vx = 0; b.vy = 0; b.va = 0; }
@@ -872,6 +889,7 @@
         b.vx *= sx; b.vy *= sy;
         b.w = b.el.offsetWidth; b.h = b.el.offsetHeight;
         setMass(b);
+        if (b.drag) applyDragMass(b);
         b.sleeping = false; b.sleepT = 0;
         renderBody(b);
       });
@@ -879,7 +897,44 @@
     });
   });
 
-  /* drag / throw / click */
+  /* drag / throw / click. Move/up live on window, not the piece: the
+     piece lags the cursor by design (spring), so the cursor routinely
+     leaves it — tracking must not depend on pointer capture succeeding. */
+  function dragBodyFor(e){
+    for (var i = 0; i < bodies.length; i++)
+      if (bodies[i].drag && bodies[i].drag.id === e.pointerId) return bodies[i];
+    return null;
+  }
+  window.addEventListener("pointermove", function(e){
+    var b = dragBodyFor(e);
+    if (!b) return;
+    var rect = stage.getBoundingClientRect();
+    /* keep the pull target inside the oval, so dragging past the edge
+       slides the piece along the wall instead of pinning it there */
+    b.drag.tx = Math.max(0, Math.min(stageW, e.clientX - rect.left));
+    b.drag.ty = Math.max(0, Math.min(stageH, e.clientY - rect.top));
+    b.drag.moved = Math.max(b.drag.moved,
+      Math.hypot(e.clientX - b.drag.startX, e.clientY - b.drag.startY));
+    ensureLoop();
+    e.preventDefault();
+  }, { passive: false });
+  function endDrag(e){
+    var b = dragBodyFor(e);
+    if (!b) return;
+    var item = b.drag.item;
+    var wasClick = e.type === "pointerup" && b.drag.moved < 8 &&
+                   performance.now() - b.drag.time < 600;
+    /* the browser fires click after pointerup; we already handled it */
+    item._suppressClickUntil = performance.now() + 700;
+    b.drag = null;
+    setMass(b);   /* back to its real weight for the throw / landing */
+    item.classList.remove("dragging");
+    ensureLoop();
+    if (wasClick) openInfo(item.getAttribute("data-project"));
+  }
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
   Array.prototype.forEach.call(stage.querySelectorAll(".float-item"), function(item){
     item.addEventListener("pointerdown", function(e){
       if (e.button !== undefined && e.button !== 0) return;
@@ -890,40 +945,21 @@
       var cos = Math.cos(b.angle), sin = Math.sin(b.angle);
       var dx = px - b.x, dy = py - b.y;
       b.drag = {
-        id: e.pointerId, tx: px, ty: py,
+        id: e.pointerId, item: item,
+        tx: Math.max(0, Math.min(stageW, px)),
+        ty: Math.max(0, Math.min(stageH, py)),
         gx: dx * cos + dy * sin, gy: -dx * sin + dy * cos,
         startX: e.clientX, startY: e.clientY, moved: 0, time: performance.now()
       };
-      wake(b);
+      /* wake the whole pile: sleeping pieces are immovable, and a piece
+         wedged under them cannot be dragged out until they can shift */
+      bodies.forEach(wake);
+      applyDragMass(b);
       item.style.zIndex = ++topZ;
       item.classList.add("dragging");
       try { item.setPointerCapture(e.pointerId); } catch (err) {}
       e.preventDefault();
     });
-    item.addEventListener("pointermove", function(e){
-      var b = item._body;
-      if (!b || !b.drag || b.drag.id !== e.pointerId) return;
-      var rect = stage.getBoundingClientRect();
-      b.drag.tx = e.clientX - rect.left;
-      b.drag.ty = e.clientY - rect.top;
-      b.drag.moved = Math.max(b.drag.moved,
-        Math.hypot(e.clientX - b.drag.startX, e.clientY - b.drag.startY));
-      e.preventDefault();
-    });
-    function endDrag(e){
-      var b = item._body;
-      if (!b || !b.drag || b.drag.id !== e.pointerId) return;
-      var wasClick = e.type === "pointerup" && b.drag.moved < 8 &&
-                     performance.now() - b.drag.time < 600;
-      /* the browser fires click after pointerup; we already handled it */
-      item._suppressClickUntil = performance.now() + 700;
-      b.drag = null;
-      item.classList.remove("dragging");
-      ensureLoop();
-      if (wasClick) openInfo(item.getAttribute("data-project"));
-    }
-    item.addEventListener("pointerup", endDrag);
-    item.addEventListener("pointercancel", endDrag);
     /* activation without pointer events (assistive tech, synthetic click) */
     item.addEventListener("click", function(){
       if (performance.now() < (item._suppressClickUntil || 0)) return;
